@@ -72,6 +72,11 @@ def passes_filters(card: dict, profile: Profile, role: str) -> tuple[bool, str]:
     title = (card.get("title") or "").lower()
     company = (card.get("company") or "").lower()
 
+    title_exclude = profile.data.get("title_exclude_keywords", [])
+    for excl in title_exclude:
+        if excl.lower() in title:
+            return False, f"title contains excluded keyword ({excl})"
+
     required_keywords = profile.data.get("role_required_keywords", {}).get(role)
     if not required_keywords:
         generic = {"engineer", "developer", "administrator", "analyst", "senior", "junior", "lead"}

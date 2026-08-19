@@ -1,1 +1,9 @@
-.env 
+.env
+session_naukri.json
+__pycache__/
+*.pyc
+venv/
+debug_screenshots/
+applications_log.csv
+learned_answers.json
+*.pdf
