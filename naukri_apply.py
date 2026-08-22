@@ -11,9 +11,12 @@ answer, a stray page error) is handled per-listing: that one listing is
 skipped and logged, and the run continues.
 """
 import csv
+import os
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
+import requests
 
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
@@ -59,18 +62,78 @@ TRIGGER_PHRASES = {
 }
 
 
+def _load_env_var(key: str) -> str:
+    val = os.environ.get(key, "")
+    if not val and Path(".env").exists():
+        try:
+            for line in Path(".env").read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith(f"{key}="):
+                    return line.split("=", 1)[1].strip()
+        except Exception:
+            pass
+    return val
+
+
+def sync_to_google_sheet(company: str, title: str, url: str, posted_date: str):
+    def _do_sync():
+        webhook_url = _load_env_var("GOOGLE_SHEET_WEBHOOK_URL")
+        if not webhook_url:
+            return
+        payload = {
+            "company": company or "Unknown Company",
+            "title": title or "Unknown Title",
+            "url": url or "",
+            "posted_date": posted_date or "N/A",
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        }
+        try:
+            resp = requests.post(webhook_url, json=payload, timeout=8)
+            if resp.status_code == 200:
+                print(f"  └─ Synced external job '{title} @ {company}' to Google Sheet.")
+            else:
+                print(f"  └─ Google Sheet sync status: {resp.status_code}")
+        except Exception as e:
+            print(f"  └─ Google Sheet sync error: {e}")
+
+    threading.Thread(target=_do_sync, daemon=True).start()
+
+
 def log_row(row: list):
     new_file = not Path(LOG_FILE).exists()
-    with open(LOG_FILE, "a", newline="") as f:
+    with open(LOG_FILE, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new_file:
-            w.writerow(["timestamp", "source", "title", "company", "status", "reason"])
+            w.writerow(["timestamp", "source", "title", "company", "status", "reason", "job_url", "posted_date"])
         w.writerow(row)
+
+
+def load_processed_keys() -> set:
+    keys = set()
+    if Path(LOG_FILE).exists():
+        try:
+            with open(LOG_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                reader = csv.reader(f)
+                next(reader, None)
+                for row in reader:
+                    status = row[4].strip().lower() if len(row) >= 5 else ""
+                    if status in ("applied", "external"):
+                        if len(row) >= 4:
+                            title = row[2].strip().lower()
+                            company = row[3].strip().lower()
+                            if title and company and title != "-" and company != "-":
+                                keys.add((company, title))
+                        if len(row) >= 7 and row[6].strip():
+                            keys.add(row[6].strip())
+        except Exception:
+            pass
+    return keys
 
 
 def passes_filters(card: dict, profile: Profile, role: str) -> tuple[bool, str]:
     title = (card.get("title") or "").lower()
     company = (card.get("company") or "").lower()
+    snippet = (card.get("snippet") or "").lower()
 
     title_exclude = profile.data.get("title_exclude_keywords", [])
     for excl in title_exclude:
@@ -81,8 +144,12 @@ def passes_filters(card: dict, profile: Profile, role: str) -> tuple[bool, str]:
     if not required_keywords:
         generic = {"engineer", "developer", "administrator", "analyst", "senior", "junior", "lead"}
         required_keywords = [w for w in role.lower().split() if w not in generic]
-    if required_keywords and not any(kw.lower() in title for kw in required_keywords):
-        return False, f"title doesn't match role keywords ({role})"
+
+    if required_keywords:
+        title_matched = any(kw.lower() in title for kw in required_keywords)
+        snippet_matched = any(kw.lower() in snippet for kw in required_keywords)
+        if not (title_matched or snippet_matched):
+            return False, f"title/skills don't match role keywords ({role})"
 
     for excl in profile.company_exclude:
         if excl.lower() in company:
@@ -131,6 +198,8 @@ def enumerate_cards(page):
             company: c.querySelector('a.comp-name, .comp-dtls-wrap a')?.innerText.trim(),
             exp: c.querySelector('.expwdth')?.innerText,
             location: c.querySelector('.locWdth')?.innerText,
+            postedDate: c.querySelector('.job-post-day, .post-age, .job-tuple-footer span, .posted-date, span.posted-date')?.innerText?.trim() || '',
+            snippet: (c.querySelector('.job-desc, .row6, .row5')?.innerText || '') + ' ' + (c.querySelector('.tags-gt, .tags-gt li')?.innerText || ''),
           }))
           .filter(c => c.title && c.href)
     """, default=[]) or []
@@ -143,6 +212,44 @@ def check_apply_button(page) -> str:
     if page.query_selector('#apply-button'):
         return "native"
     return "none"
+
+
+def get_external_apply_url(page, context, fallback_url: str) -> str:
+    """Extracts the actual company career portal URL when an external apply button is present.
+    First checks if the button has a direct external href. If not, clicks the button
+    and captures the popup page URL opened by the browser context."""
+    ext_url = safe_evaluate(page, """
+        () => {
+            const btn = document.querySelector('#company-site-button, .company-site-button');
+            if (!btn) return '';
+            return btn.getAttribute('href') || btn.getAttribute('data-url') || btn.getAttribute('url') || btn.href || '';
+        }
+    """, default="")
+    
+    if ext_url and ext_url.startswith("http") and "naukri.com" not in ext_url:
+        return ext_url
+
+    try:
+        with context.expect_page(timeout=4000) as popup_info:
+            safe_evaluate(page, """
+                () => {
+                    const btn = document.querySelector('#company-site-button, .company-site-button');
+                    if (btn) btn.click();
+                }
+            """)
+        popup = popup_info.value
+        popup.wait_for_load_state("domcontentloaded", timeout=4000)
+        target_url = popup.url
+        try:
+            popup.close()
+        except Exception:
+            pass
+        if target_url and target_url.startswith("http"):
+            return target_url
+    except Exception:
+        pass
+
+    return fallback_url
 
 
 def _wait_send_enabled(page, timeout_ms: int = 4000) -> bool:
@@ -227,7 +334,7 @@ def _save_debug_screenshot(page, job_title: str) -> str:
     except Exception as e:
         print(f"  (couldn't save debug screenshot: {e})")
     try:
-        html_path.write_text(page.content())
+        html_path.write_text(page.content(), encoding="utf-8")
     except Exception as e:
         print(f"  (couldn't save debug HTML: {e})")
     return str(png_path)
@@ -315,34 +422,40 @@ def _is_sensitive_field(question: str) -> bool:
 
 
 def _auto_decide_option(question: str, options: list[dict], profile: Profile) -> dict | None:
-    """Tries to pick the correct option using known profile facts, for
-    common Yes/No-style questions. Returns None (never guesses) if nothing
-    in the profile clearly answers this specific question -- caller falls
-    back to asking you directly rather than risk a wrong click."""
+    """Tries to pick the correct option using known profile facts and LLM fallback."""
     lower_q = question.lower()
     by_label = {o["idx"]: o["label"].strip().lower() for o in options}
 
     def find_by_text(text: str):
         for idx, label in by_label.items():
-            if label == text.lower():
+            if text.lower() in label:
                 return next(o for o in options if o["idx"] == idx)
         return None
 
+    # Common rule matches
     rules = [
-        (["relocate", "relocation", "willing to move"],
-         "Yes" if profile.data.get("relocate_cities") else "No"),
-        (["night shift"], "Yes" if profile.data.get("night_shift_ok") else "No"),
-        (["weekend"], "Yes" if profile.data.get("weekend_ok") else "No"),
-        (["immediately available", "immediate joiner"],
-         "Yes" if profile.data.get("immediately_available") else "No"),
-        (["currently employed", "currently working"],
-         "Yes" if profile.data.get("current_employer") else "No"),
+        (["employment type", "job type", "type of job", "work type"], ["full time", "permanent", "regular"]),
+        (["relocate", "relocation", "willing to move"], ["yes"] if profile.data.get("relocate_cities") else ["no"]),
+        (["night shift"], ["yes"] if profile.data.get("night_shift_ok") else ["no"]),
+        (["weekend"], ["yes"] if profile.data.get("weekend_ok") else ["no"]),
+        (["immediately available", "immediate joiner"], ["yes"] if profile.data.get("immediately_available") else ["no"]),
+        (["currently employed", "currently working"], ["yes"] if profile.data.get("current_employer") else ["no"]),
+        (["notice period"], ["30 days", "1 month", "immediate", "< 30 days", "15 days"]),
+        (["gender"], ["male"]),
     ]
-    for triggers, desired in rules:
+
+    for triggers, desired_list in rules:
         if any(t in lower_q for t in triggers):
-            match = find_by_text(desired)
-            if match:
-                return match
+            for desired in desired_list:
+                match = find_by_text(desired)
+                if match:
+                    return match
+
+    # Auto-pick 'Full Time' if presented with Part Time / Full Time / Contractual
+    for idx, label in by_label.items():
+        if "full time" in label or "permanent" in label:
+            return next(o for o in options if o["idx"] == idx)
+
     return None
 
 
@@ -366,6 +479,26 @@ def _handle_options_question(page, question: str, profile: Profile, timeout_s: i
         learned_answers.save_answer(question, auto["label"])
         print(f"  (auto-picked '{auto['label']}' from your profile for: {question[:80]})")
         return True
+
+    # Use LLM to auto-select best option if rule-based didn't match
+    try:
+        opt_labels = [o["label"] for o in options]
+        prompt = (
+            f"Question: {question}\nOptions: {opt_labels}\n"
+            f"Candidate: Exp={profile.total_experience_years}y, Notice={profile.notice_period_days}d, "
+            f"City={profile.data.get('current_city')}, Target=Software/React Developer.\n"
+            f"Select the exact text of the single best option for this candidate from the Options list."
+        )
+        llm_choice = llm.draft_answer(prompt, profile.data, job_context="")
+        if llm_choice and not llm_choice.startswith("[NEEDS_HUMAN_INPUT"):
+            for opt in options:
+                if opt["label"].strip().lower() in llm_choice.lower() or llm_choice.lower() in opt["label"].strip().lower():
+                    _click_option(page, opt["idx"])
+                    learned_answers.save_answer(question, opt["label"])
+                    print(f"  (AI auto-selected '{opt['label']}' for: {question[:80]})")
+                    return True
+    except Exception as e:
+        print(f"  (LLM options selection fallback error: {e})")
 
     options_text = "\n".join(f"  {o['idx']}: {o['label']}" for o in options)
     response = ask_user(
@@ -599,6 +732,7 @@ def run():
                     f"https://www.naukri.com/{slug}-jobs{page_suffix}"
                     f"?experience={exp_param}"
                     f"&jobAge={profile.job_freshness_days}"
+                    f"&sort=f"
                 )
                 print(f"\n--- Searching: {role}, page {page_no} ({url}) ---")
                 try:
@@ -618,6 +752,7 @@ def run():
                     stopped_entirely = True
                     break
 
+                persistent_keys = load_processed_keys()
                 cards = enumerate_cards(page)
                 new_cards = [c for c in cards if c.get("jobId") not in seen_job_ids]
                 print(f"Found {len(cards)} job cards ({len(new_cards)} new) on page {page_no}.")
@@ -631,10 +766,19 @@ def run():
                     if applied >= profile.stop_after_n_applications:
                         break
 
+                    c_title = (card.get("title") or "").strip().lower()
+                    c_comp = (card.get("company") or "").strip().lower()
+                    c_href = (card.get("href") or "").strip()
+
+                    if (c_comp, c_title) in persistent_keys or (c_href and c_href in persistent_keys):
+                        print(f"Skipped: {card.get('title')} @ {card.get('company')} — already processed in previous run")
+                        continue
+
                     ok, reason = passes_filters(card, profile, role)
                     if not ok:
                         log_row([datetime.now(), "naukri", card.get("title"),
                                   card.get("company"), "skipped", reason])
+                        persistent_keys.add((c_comp, c_title))
                         print(f"Skipped: {card.get('title')} @ {card.get('company')} — {reason}")
                         continue
 
@@ -648,9 +792,12 @@ def run():
 
                         apply_state = check_apply_button(page)
                         if apply_state == "external":
+                            ext_url = get_external_apply_url(page, context, card.get("href", ""))
+                            posted_date = card.get("postedDate", "")
                             log_row([datetime.now(), "naukri", card.get("title"),
-                                      card.get("company"), "skipped", "external apply"])
-                            print(f"Skipped: {card.get('title')} @ {card.get('company')} — external apply")
+                                      card.get("company"), "skipped", "external apply", ext_url, posted_date])
+                            print(f"Skipped: {card.get('title')} @ {card.get('company')} — external apply ({ext_url})")
+                            sync_to_google_sheet(card.get("company"), card.get("title"), ext_url, posted_date)
                             continue
                         if apply_state == "none":
                             log_row([datetime.now(), "naukri", card.get("title"),

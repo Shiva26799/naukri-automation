@@ -12,16 +12,47 @@ target_roles:
   - "MERN Stack Developer"
   - "Full Stack Developer"
   - "Backend Developer"
+  - "Software Engineer"
+  - "Software Developer"
 
 role_required_keywords:
-  "React Developer": ["react", "frontend", "ui", "web", "developer", "engineer", "sde"]
-  "Frontend Developer": ["frontend", "ui", "react", "web", "javascript", "developer", "engineer", "sde"]
-  "Node.js Developer": ["node", "backend", "express", "developer", "engineer", "sde"]
-  "MERN Stack Developer": ["mern", "full stack", "fullstack", "react", "node", "developer", "engineer", "sde"]
-  "Full Stack Developer": ["full stack", "fullstack", "mern", "web", "developer", "engineer", "sde"]
-  "Backend Developer": ["backend", "node", "express", "api", "developer", "engineer", "sde"]
+  "React Developer": ["react"]
+  "React JS Developer": ["react"]
+  "Frontend Developer": ["frontend", "react"]
+  "JavaScript Developer": ["javascript", "js", "react"]
+  "Node.js Developer": ["node", "express"]
+  "MERN Stack Developer": ["mern", "react", "node"]
+  "Full Stack Developer": ["full stack", "fullstack", "mern"]
+  "Backend Developer": ["backend", "node", "express"]
+  "Software Engineer": ["react", "node", "express", "mern", "javascript", "typescript", "frontend", "full stack", "fullstack", "backend"]
+  "Software Developer": ["react", "node", "express", "mern", "javascript", "typescript", "frontend", "full stack", "fullstack", "backend"]
 
-title_exclude_keywords: []
+title_exclude_keywords:
+  - "java"
+  - "python"
+  - "php"
+  - "c#"
+  - ".net"
+  - "dotnet"
+  - "devops"
+  - "qa"
+  - "test"
+  - "testing"
+  - "android"
+  - "ios"
+  - "flutter"
+  - "sap"
+  - "salesforce"
+  - "ruby"
+  - "golang"
+  - "data engineer"
+  - "data scientist"
+  - "data analyst"
+  - "embedded"
+  - "support"
+  - "network"
+  - "oracle"
+  - "wordpress"
 
 current_city: "Pune"
 relocate_cities: ["Bengaluru", "Hyderabad", "Mumbai", "Pune", "Delhi / NCR", "Gurgaon", "Noida", "Chennai"]
@@ -93,7 +124,7 @@ stop_after_n_applications: 100
 pace_seconds_between_actions: 12   # Efficient pacing between applications
 
 human_input_timeout_seconds: 120
-max_pages_per_role: 8       # Searches up to 8 pages of results per target role
+max_pages_per_role: 15      # Searches up to 15 pages of results per target role
 
 browser_mode: "minimized"   # Runs in background without interrupting your work
 
